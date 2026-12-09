@@ -6,7 +6,6 @@ import (
 	"log"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 )
 
 const (
@@ -15,11 +14,21 @@ const (
 )
 
 func main() {
+	client := dns.NewClient()
+
 	handler := dns.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
-		dnsutil.SetReply(r)
-		r.Rcode = dns.RcodeRefused
-		r.Pack()
-		io.Copy(w, r)
+		if err := r.Unpack(); err != nil {
+			log.Printf("unpack error: %v", err)
+			return
+		}
+
+		resp, _, err := client.Exchange(ctx, r, "udp", upstream)
+		if err != nil {
+			log.Printf("upstream error: %v", err)
+			return
+		}
+
+		io.Copy(w, resp)
 	})
 
 	server := dns.NewServer()
@@ -27,6 +36,6 @@ func main() {
 	server.Net = "udp"
 	server.Handler = handler
 
-	log.Printf("listening on %s", listenAddr)
+	log.Printf("forwarding %s -> %s", listenAddr, upstream)
 	log.Fatal(server.ListenAndServe())
 }
