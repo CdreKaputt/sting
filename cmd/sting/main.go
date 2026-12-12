@@ -67,17 +67,43 @@ func forward(ctx context.Context, client *dns.Client, r *dns.Msg, network string
 	q.Data = nil   // drop the client's wire bytes so Exchange packs our version
 	q.Pseudo = nil // clear out any options from the client
 
-	resp, _, err := client.Exchange(ctx, q, network, upstream)
+	resp, err := exchange(ctx, client, q, network)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkQuestion(q.Question[0], resp.Question); err != nil {
-		return nil, err
+	if resp.Truncated {
+		// resp truncated; ask again over TCP for all of it.
+		q.ID = dns.ID()
+		q.Data = nil
+		if resp, err = exchange(ctx, client, q, "tcp"); err != nil {
+			return nil, err
+		}
 	}
 
 	resp.Pseudo = nil // clear out any upstream options
 	resp.ID = r.ID    // the client expects to see its own ID
 	return resp, nil
+}
+
+// exchange sends q upstream over network and checks the reply answers q's question.
+func exchange(ctx context.Context, client *dns.Client, q *dns.Msg, network string) (*dns.Msg, error) {
+	resp, _, err := client.Exchange(ctx, q, network, upstream)
+	if err != nil {
+		return nil, fmt.Errorf("%s exchange: %w", network, err)
+	}
+	if err := checkQuestion(q.Question[0], resp.Question); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// fitUDP truncates resp if it is larger than the client's UDP buffer
+// (512 bytes without EDNS). The client sees the TC bit and retries over TCP.
+func fitUDP(resp, req *dns.Msg) {
+	limit := max(int(req.UDPSize), dns.MinMsgSize)
+	if resp.Len() > limit {
+		dnsutil.Truncate(resp)
+	}
 }
 
 func newHandler(client *dns.Client) dns.HandlerFunc {
@@ -93,6 +119,10 @@ func newHandler(client *dns.Client) dns.HandlerFunc {
 			log.Printf("upstream error for %s: %v", r.Question[0].Header().Name, err)
 			writeRcode(w, r, dns.RcodeServerFailure)
 			return
+		}
+
+		if w.LocalAddr().Network() == "udp" {
+			fitUDP(resp, r)
 		}
 
 		if err := resp.Pack(); err != nil {
