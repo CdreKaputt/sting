@@ -64,7 +64,8 @@ func describeQuestion(rr dns.RR) string {
 func forward(ctx context.Context, client *dns.Client, r *dns.Msg, network string) (*dns.Msg, error) {
 	q := r.Copy() // shallow copy: same question, flags, and EDNS size
 	q.ID = dns.ID()
-	q.Data = nil // drop the client's wire bytes so Exchange packs our version
+	q.Data = nil   // drop the client's wire bytes so Exchange packs our version
+	q.Pseudo = nil // clear out any options from the client
 
 	resp, _, err := client.Exchange(ctx, q, network, upstream)
 	if err != nil {
@@ -73,7 +74,9 @@ func forward(ctx context.Context, client *dns.Client, r *dns.Msg, network string
 	if err := checkQuestion(q.Question[0], resp.Question); err != nil {
 		return nil, err
 	}
-	resp.ID = r.ID // the client expects to see its own ID
+
+	resp.Pseudo = nil // clear out any upstream options
+	resp.ID = r.ID    // the client expects to see its own ID
 	return resp, nil
 }
 
