@@ -4,6 +4,9 @@ import (
 	"context"
 	"io"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"codeberg.org/miekg/dns"
@@ -18,6 +21,7 @@ const (
 
 func newUpstreamClient() *dns.Client {
 	c := dns.NewClient()
+	c.Dialer.Timeout = upstreamTimeout
 	c.ReadTimeout = upstreamTimeout
 	c.WriteTimeout = upstreamTimeout
 	return c
@@ -35,12 +39,12 @@ func writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode uint16) {
 	}
 }
 
-func forward(ctx context.Context, client *dns.Client, r *dns.Msg) (*dns.Msg, error) {
+func forward(ctx context.Context, client *dns.Client, r *dns.Msg, network string) (*dns.Msg, error) {
 	q := r.Copy() // shallow copy: same question, flags, and EDNS size
 	q.ID = dns.ID()
 	q.Data = nil // drop the client's wire bytes so Exchange packs our version
 
-	resp, _, err := client.Exchange(ctx, q, "udp", upstream)
+	resp, _, err := client.Exchange(ctx, q, network, upstream)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +60,7 @@ func newHandler(client *dns.Client) dns.HandlerFunc {
 			return
 		}
 
-		resp, err := forward(ctx, client, r)
+		resp, err := forward(ctx, client, r, w.LocalAddr().Network())
 		if err != nil {
 			log.Printf("upstream error for %s: %v", r.Question[0].Header().Name, err)
 			writeRcode(w, r, dns.RcodeServerFailure)
@@ -74,14 +78,55 @@ func newHandler(client *dns.Client) dns.HandlerFunc {
 	}
 }
 
+func newServer(network string, h dns.Handler, started chan<- struct{}) *dns.Server {
+	s := dns.NewServer()
+	s.Addr = listenAddr
+	s.Net = network
+	s.Handler = h
+	s.NotifyStartedFunc = func(context.Context) { started <- struct{}{} }
+	return s
+}
+
 func main() {
 	handler := newHandler(newUpstreamClient())
 
-	server := dns.NewServer()
-	server.Addr = listenAddr
-	server.Net = "udp"
-	server.Handler = handler
+	started := make(chan struct{}, 2)
+	errs := make(chan error, 2)
+	servers := []*dns.Server{
+		newServer("udp", handler, started),
+		newServer("tcp", handler, started),
+	}
+	for _, s := range servers {
+		go func() {
+			if err := s.ListenAndServe(); err != nil {
+				errs <- err
+			}
+		}()
+	}
 
-	log.Printf("forwarding %s -> %s", listenAddr, upstream)
-	log.Fatal(server.ListenAndServe())
+	// wait until both listeners are up, or fail fast if either can't bind
+	for range servers {
+		select {
+		case <-started:
+		case err := <-errs:
+			log.Fatalf("listener failed to start: %v", err)
+		}
+	}
+	log.Printf("forwarding %s (udp+tcp) -> %s", listenAddr, upstream)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	select {
+	case <-ctx.Done():
+		log.Printf("shutting down")
+	case err := <-errs:
+		log.Printf("listener stopped: %v", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, s := range servers {
+		s.Shutdown(shutdownCtx)
+	}
 }
