@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -18,6 +20,8 @@ const (
 	upstream        = "1.1.1.1:53"
 	upstreamTimeout = 2 * time.Second
 )
+
+var errQuestionMismatch = errors.New("upstream question mismatch")
 
 func newUpstreamClient() *dns.Client {
 	c := dns.NewClient()
@@ -39,6 +43,24 @@ func writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode uint16) {
 	}
 }
 
+func checkQuestion(want dns.RR, got []dns.RR) error {
+	if len(got) != 1 {
+		return fmt.Errorf("%w: asked %s, got %d questions", errQuestionMismatch, describeQuestion(want), len(got))
+	}
+	g := got[0]
+	if !dns.EqualName(want.Header().Name, g.Header().Name) ||
+		dns.RRToType(want) != dns.RRToType(g) ||
+		want.Header().Class != g.Header().Class {
+		return fmt.Errorf("%w: asked %s, got %s", errQuestionMismatch, describeQuestion(want), describeQuestion(g))
+	}
+	return nil
+}
+
+func describeQuestion(rr dns.RR) string {
+	h := rr.Header()
+	return fmt.Sprintf("%s %s %s", h.Name, dnsutil.TypeToString(dns.RRToType(rr)), dnsutil.ClassToString(h.Class))
+}
+
 func forward(ctx context.Context, client *dns.Client, r *dns.Msg, network string) (*dns.Msg, error) {
 	q := r.Copy() // shallow copy: same question, flags, and EDNS size
 	q.ID = dns.ID()
@@ -46,6 +68,9 @@ func forward(ctx context.Context, client *dns.Client, r *dns.Msg, network string
 
 	resp, _, err := client.Exchange(ctx, q, network, upstream)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkQuestion(q.Question[0], resp.Question); err != nil {
 		return nil, err
 	}
 	resp.ID = r.ID // the client expects to see its own ID
