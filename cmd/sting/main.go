@@ -2,10 +2,9 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"log"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -13,6 +12,7 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+	"github.com/CdreKaputt/sting/internal/resolver"
 )
 
 const (
@@ -20,16 +20,6 @@ const (
 	upstream        = "1.1.1.1:53"
 	upstreamTimeout = 2 * time.Second
 )
-
-var errQuestionMismatch = errors.New("upstream question mismatch")
-
-func newUpstreamClient() *dns.Client {
-	c := dns.NewClient()
-	c.Dialer.Timeout = upstreamTimeout
-	c.ReadTimeout = upstreamTimeout
-	c.WriteTimeout = upstreamTimeout
-	return c
-}
 
 func writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode uint16) {
 	dnsutil.SetReply(r)
@@ -43,60 +33,6 @@ func writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode uint16) {
 	}
 }
 
-func checkQuestion(want dns.RR, got []dns.RR) error {
-	if len(got) != 1 {
-		return fmt.Errorf("%w: asked %s, got %d questions", errQuestionMismatch, describeQuestion(want), len(got))
-	}
-	g := got[0]
-	if !dns.EqualName(want.Header().Name, g.Header().Name) ||
-		dns.RRToType(want) != dns.RRToType(g) ||
-		want.Header().Class != g.Header().Class {
-		return fmt.Errorf("%w: asked %s, got %s", errQuestionMismatch, describeQuestion(want), describeQuestion(g))
-	}
-	return nil
-}
-
-func describeQuestion(rr dns.RR) string {
-	h := rr.Header()
-	return fmt.Sprintf("%s %s %s", h.Name, dnsutil.TypeToString(dns.RRToType(rr)), dnsutil.ClassToString(h.Class))
-}
-
-func forward(ctx context.Context, client *dns.Client, r *dns.Msg) (*dns.Msg, error) {
-	q := r.Copy() // shallow copy: same question, flags, and EDNS size
-	q.ID = dns.ID()
-	q.Data = nil   // drop the client's wire bytes so Exchange packs our version
-	q.Pseudo = nil // clear out any options from the client
-
-	resp, err := exchange(ctx, client, q, "udp")
-	if err != nil {
-		return nil, err
-	}
-	if resp.Truncated {
-		// resp truncated; ask again over TCP for all of it.
-		q.ID = dns.ID()
-		q.Data = nil
-		if resp, err = exchange(ctx, client, q, "tcp"); err != nil {
-			return nil, err
-		}
-	}
-
-	resp.Pseudo = nil // clear out any upstream options
-	resp.ID = r.ID    // the client expects to see its own ID
-	return resp, nil
-}
-
-// exchange sends q upstream over network and checks the reply answers q's question.
-func exchange(ctx context.Context, client *dns.Client, q *dns.Msg, network string) (*dns.Msg, error) {
-	resp, _, err := client.Exchange(ctx, q, network, upstream)
-	if err != nil {
-		return nil, fmt.Errorf("%s exchange: %w", network, err)
-	}
-	if err := checkQuestion(q.Question[0], resp.Question); err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-
 // fitUDP truncates resp if it is larger than the client's UDP buffer
 // (512 bytes without EDNS). The client sees the TC bit and retries over TCP.
 func fitUDP(resp, req *dns.Msg) {
@@ -106,7 +42,7 @@ func fitUDP(resp, req *dns.Msg) {
 	}
 }
 
-func newHandler(client *dns.Client) dns.HandlerFunc {
+func newHandler(res resolver.Resolver) dns.HandlerFunc {
 	return func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 		if err := r.Unpack(); err != nil {
 			log.Printf("unpack error: %v", err)
@@ -114,9 +50,9 @@ func newHandler(client *dns.Client) dns.HandlerFunc {
 			return
 		}
 
-		resp, err := forward(ctx, client, r)
+		resp, err := res.Resolve(ctx, r)
 		if err != nil {
-			log.Printf("upstream error for %s: %v", r.Question[0].Header().Name, err)
+			log.Printf("resolve %s: %v", r.Question[0].Header().Name, err)
 			writeRcode(w, r, dns.RcodeServerFailure)
 			return
 		}
@@ -126,7 +62,7 @@ func newHandler(client *dns.Client) dns.HandlerFunc {
 		}
 
 		if err := resp.Pack(); err != nil {
-			log.Printf("pack upstream response: %v", err)
+			log.Printf("pack response: %v", err)
 			writeRcode(w, r, dns.RcodeServerFailure)
 			return
 		}
@@ -146,7 +82,7 @@ func newServer(network string, h dns.Handler, started chan<- struct{}) *dns.Serv
 }
 
 func main() {
-	handler := newHandler(newUpstreamClient())
+	handler := newHandler(resolver.NewForwarder(netip.MustParseAddrPort(upstream), upstreamTimeout))
 
 	started := make(chan struct{}, 2)
 	errs := make(chan error, 2)
