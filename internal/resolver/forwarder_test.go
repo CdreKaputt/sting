@@ -1,10 +1,17 @@
 package resolver
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net/netip"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnstest"
+	"codeberg.org/miekg/dns/dnsutil"
 )
 
 // question builds a question RR the same way a real query carries one.
@@ -43,5 +50,184 @@ func TestCheckQuestion(t *testing.T) {
 				t.Errorf("checkQuestion() = %v, want ErrQuestionMismatch", err)
 			}
 		})
+	}
+}
+
+// upstream starts a fake upstream resolver: UDP and TCP listeners on one
+// local port, both answering with handle. They stop when the test ends.
+func upstream(t *testing.T, handle dns.HandlerFunc) netip.AddrPort {
+	t.Helper()
+	setHandler := func(s *dns.Server) { s.Handler = handle }
+
+	stopUDP, addr, err := dnstest.UDPServer("127.0.0.1:0", setHandler)
+	if err != nil {
+		t.Fatalf("start fake UDP upstream: %v", err)
+	}
+	t.Cleanup(stopUDP)
+
+	stopTCP, _, err := dnstest.TCPServer(addr, setHandler)
+	if err != nil {
+		t.Fatalf("start fake UDP upstream on %s: %v", addr, err)
+	}
+	t.Cleanup(stopTCP)
+
+	return netip.MustParseAddrPort(addr)
+}
+
+// answerA replies to any query with one A record for its name.
+func answerA(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+	r.Unpack()
+	dnsutil.SetReply(r)
+	r.Answer = append(r.Answer, dnstest.New(r.Question[0].Header().Name+" 60 IN A 192.0.2.10"))
+	io.Copy(w, r)
+}
+
+// query returns a query for name with a fixed, recognisable ID.
+func query(name string, qtype uint16) *dns.Msg {
+	m := dns.NewMsg(name, qtype)
+	m.ID = 4242
+	return m
+}
+
+func TestForwarderResolve(t *testing.T) {
+	fwd := NewForwarder(upstream(t, answerA), time.Second)
+	req := query("example.com.", dns.TypeA)
+
+	resp, err := fwd.Resolve(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Resolve() error: %v", err)
+	}
+	if resp.ID != req.ID {
+		t.Errorf("reply ID = %d, want the client's ID %d", resp.ID, req.ID)
+	}
+	if len(resp.Answer) != 1 {
+		t.Fatalf("reply has %d answers, want 1", len(resp.Answer))
+	}
+	if req.Response || len(req.Answer) != 0 {
+		t.Errorf("Resolve modified the request: %v", req)
+	}
+}
+
+func TestForwarderRejectsBadQuestionCount(t *testing.T) {
+	fwd := NewForwarder(upstream(t, answerA), time.Second)
+
+	tests := []struct {
+		name string
+		req  *dns.Msg
+	}{
+		{"no question", new(dns.Msg)},
+		{"two questions", func() *dns.Msg {
+			m := query("example.com.", dns.TypeA)
+			m.Question = append(m.Question, question("example.org.", dns.TypeA, dns.ClassINET))
+			return m
+		}()},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := fwd.Resolve(context.Background(), tt.req); err == nil {
+				t.Errorf("Resolve() succeeded with %d questions, want an error", len(tt.req.Question))
+			}
+		})
+	}
+}
+
+func TestForwarderStripsEDNSOptions(t *testing.T) {
+	var sawOptions atomic.Int64 // written by the fake upstream's goroutine
+	fwd := NewForwarder(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+		r.Unpack()
+		sawOptions.Store(int64(len(r.Pseudo)))
+		dnsutil.SetReply(r)
+		r.Pseudo = append(r.Pseudo, &dns.NSID{Nsid: "0a0b0c0d"})
+		io.Copy(w, r)
+	}), time.Second)
+
+	req := query("example.com.", dns.TypeA)
+	req.UDPSize = 1232
+	req.Pseudo = append(req.Pseudo, &dns.COOKIE{Cookie: "0102030405060708"})
+
+	resp, err := fwd.Resolve(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Resolve() error: %v", err)
+	}
+	if n := sawOptions.Load(); n != 0 {
+		t.Errorf("upstream received %d EDNS options, want 0", n)
+	}
+	if len(resp.Pseudo) != 0 {
+		t.Errorf("reply carries %d EDNS options, want 0", len(resp.Pseudo))
+	}
+	if len(req.Pseudo) != 1 {
+		t.Errorf("request lost its own options: %v", req.Pseudo)
+	}
+}
+
+func TestForwarderRejectsMismatchedQuestion(t *testing.T) {
+	fwd := NewForwarder(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+		r.Unpack()
+		dnsutil.SetReply(r)
+		r.Question[0].Header().Name = "evil.example."
+		io.Copy(w, r)
+	}), time.Second)
+
+	_, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
+	if !errors.Is(err, ErrQuestionMismatch) {
+		t.Fatalf("Resolve() error = %v, want ErrQuestionMismatch", err)
+	}
+}
+
+func TestForwarderRetriesTruncatedOverTCP(t *testing.T) {
+	fwd := NewForwarder(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+		if w.LocalAddr().Network() == "udp" {
+			r.Unpack()
+			dnsutil.SetReply(r)
+			r.Truncated = true
+			io.Copy(w, r)
+			return
+		}
+		answerA(ctx, w, r)
+	}), time.Second)
+
+	resp, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
+	if err != nil {
+		t.Fatalf("Resolve() error: %v", err)
+	}
+	if resp.Truncated || len(resp.Answer) != 1 {
+		t.Errorf("reply truncated=%v with %d answers, want the full TCP answer", resp.Truncated, len(resp.Answer))
+	}
+}
+
+func TestForwarderTimesOut(t *testing.T) {
+	silent := func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {} // never replies
+	fwd := NewForwarder(upstream(t, silent), 200*time.Millisecond)
+
+	start := time.Now()
+	_, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
+	if err == nil {
+		t.Fatal("Resolve() succeeded against a silent upstream")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Resolve() took %s, want about the 200ms timeout", elapsed)
+	}
+}
+
+func TestForwarderTCPRetryFails(t *testing.T) {
+	// A UDP-only upstream that always truncates: the TCP retry has nowhere to go.
+	stop, addr, err := dnstest.UDPServer("127.0.0.1:0", func(s *dns.Server) {
+		s.Handler = dns.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+			r.Unpack()
+			dnsutil.SetReply(r)
+			r.Truncated = true
+			io.Copy(w, r)
+		})
+	})
+	if err != nil {
+		t.Fatalf("start fake UDP upstream: %v", err)
+	}
+	t.Cleanup(stop)
+	fwd := NewForwarder(netip.MustParseAddrPort(addr), time.Second)
+
+	resp, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
+	if err == nil {
+		t.Fatalf("Resolve() = %v, want an error when the TCP retry fails", resp)
 	}
 }
