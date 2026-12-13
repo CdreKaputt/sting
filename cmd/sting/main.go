@@ -61,13 +61,13 @@ func describeQuestion(rr dns.RR) string {
 	return fmt.Sprintf("%s %s %s", h.Name, dnsutil.TypeToString(dns.RRToType(rr)), dnsutil.ClassToString(h.Class))
 }
 
-func forward(ctx context.Context, client *dns.Client, r *dns.Msg, network string) (*dns.Msg, error) {
+func forward(ctx context.Context, client *dns.Client, r *dns.Msg) (*dns.Msg, error) {
 	q := r.Copy() // shallow copy: same question, flags, and EDNS size
 	q.ID = dns.ID()
 	q.Data = nil   // drop the client's wire bytes so Exchange packs our version
 	q.Pseudo = nil // clear out any options from the client
 
-	resp, err := exchange(ctx, client, q, network)
+	resp, err := exchange(ctx, client, q, "udp")
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +114,7 @@ func newHandler(client *dns.Client) dns.HandlerFunc {
 			return
 		}
 
-		resp, err := forward(ctx, client, r, w.LocalAddr().Network())
+		resp, err := forward(ctx, client, r)
 		if err != nil {
 			log.Printf("upstream error for %s: %v", r.Question[0].Header().Name, err)
 			writeRcode(w, r, dns.RcodeServerFailure)
