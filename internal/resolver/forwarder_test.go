@@ -53,8 +53,8 @@ func TestCheckQuestion(t *testing.T) {
 	}
 }
 
-// upstream starts a fake upstream resolver: UDP and TCP listeners on one
-// local port, both answering with handle. They stop when the test ends.
+// upstream starts a fake upstream resolver that answers with handle over both
+// UDP and TCP on one local port. Both listeners stop when the test ends.
 func upstream(t *testing.T, handle dns.HandlerFunc) netip.AddrPort {
 	t.Helper()
 	setHandler := func(s *dns.Server) { s.Handler = handle }

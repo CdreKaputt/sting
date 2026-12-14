@@ -12,11 +12,13 @@ import (
 )
 
 // ErrQuestionMismatch means an upstream reply answered a different question
-// from the one asked. It is wrapped with details; check for it with errors.Is.
+// from the one asked. Resolve returns it wrapped with details, so check for it
+// with [errors.Is].
 var ErrQuestionMismatch = errors.New("upstream question mismatch")
 
 // Forwarder resolves queries by forwarding them to a single upstream resolver.
 // It queries over UDP and retries over TCP when the UDP reply is truncated.
+// It is safe for concurrent use.
 type Forwarder struct {
 	client   *dns.Client
 	upstream string
@@ -38,38 +40,41 @@ func NewForwarder(upstream netip.AddrPort, upstreamTimeout time.Duration) *Forwa
 	}
 }
 
-// Resolve forwards req upstream and returns the reply. The upstream query uses
-// a fresh random ID and carries no EDNS options from the client; the reply's
-// options are stripped too. See [Resolver].
+// Resolve sends req to the upstream server and returns its reply, following
+// the [Resolver] rules. The upstream query gets a new random ID and none of
+// the client's EDNS options. EDNS options in the reply are removed too.
 func (f *Forwarder) Resolve(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
 	if n := len(req.Question); n != 1 {
 		return nil, fmt.Errorf("query has %d questions, want 1", n)
 	}
 
-	q := req.Copy() // shallow copy: same question, flags, and EDNS size
+	// Copy is shallow, so q shares Question with req. Replace q's fields, but
+	// never edit what they point to.
+	q := req.Copy()
 	q.ID = dns.ID()
-	q.Data = nil   // drop the client's wire bytes so Exchange packs our version
-	q.Pseudo = nil // clear out any options from the client
+	q.Data = nil   // drop the client's wire bytes so Exchange packs q instead
+	q.Pseudo = nil // drop the client's EDNS options
 
 	resp, err := f.exchange(ctx, q, "udp")
 	if err != nil {
 		return nil, err
 	}
 	if resp.Truncated {
-		// resp truncated; ask again over TCP for all of it.
+		// Too big for UDP. Ask again over TCP for the full reply.
 		q.ID = dns.ID()
-		q.Data = nil
+		q.Data = nil // don't repack into a buffer the UDP reply may share
 		if resp, err = f.exchange(ctx, q, "tcp"); err != nil {
 			return nil, err
 		}
 	}
 
-	resp.Pseudo = nil // clear out any upstream options
+	resp.Pseudo = nil // drop the upstream's EDNS options
 	resp.ID = req.ID  // the client expects to see its own ID
 	return resp, nil
 }
 
-// exchange sends q upstream over network and checks the reply answers q's question.
+// exchange sends q to the upstream server over network ("udp" or "tcp") and
+// checks that the reply answers q's question.
 func (f *Forwarder) exchange(ctx context.Context, q *dns.Msg, network string) (*dns.Msg, error) {
 	resp, _, err := f.client.Exchange(ctx, q, network, f.upstream)
 	if err != nil {
@@ -81,8 +86,9 @@ func (f *Forwarder) exchange(ctx context.Context, q *dns.Msg, network string) (*
 	return resp, nil
 }
 
-// checkQuestion reports whether got, the question section of an upstream reply,
-// holds exactly one question matching want in name, type and class.
+// checkQuestion checks that got, the question section of an upstream reply,
+// holds exactly one question matching want in name, type and class. If it
+// doesn't, the error wraps ErrQuestionMismatch.
 func checkQuestion(want dns.RR, got []dns.RR) error {
 	if len(got) != 1 {
 		return fmt.Errorf("%w: asked %s, got %d questions", ErrQuestionMismatch, describeQuestion(want), len(got))
