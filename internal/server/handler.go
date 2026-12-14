@@ -11,6 +11,11 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
+// ServeDNS answers a single query. It implements [dns.Handler].
+//
+// A malformed query gets FORMERR, and a query the resolver can't answer gets
+// SERVFAIL. Replies to UDP clients are truncated to the size the client
+// advertised.
 func (s *Server) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	if err := r.Unpack(); err != nil {
 		log.Printf("unpack error: %v", err)
@@ -18,6 +23,7 @@ func (s *Server) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 		return
 	}
 
+	// The listener's default accept function guarantees exactly one question.
 	resp, err := s.resolver.Resolve(ctx, r)
 	if err != nil {
 		log.Printf("resolve %s: %v", r.Question[0].Header().Name, err)
@@ -37,6 +43,7 @@ func (s *Server) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 	}
 }
 
+// writeRcode turns r into an empty reply with the given rcode and sends it.
 func writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode uint16) {
 	dnsutil.SetReply(r)
 	r.Rcode = rcode
@@ -45,6 +52,7 @@ func writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode uint16) {
 	}
 }
 
+// send packs m and writes it to w. Pack errors wrap errPack.
 func send(w dns.ResponseWriter, m *dns.Msg) error {
 	if err := m.Pack(); err != nil {
 		return fmt.Errorf("%w: %w", errPack, err)
@@ -55,8 +63,8 @@ func send(w dns.ResponseWriter, m *dns.Msg) error {
 	return nil
 }
 
-// fitUDP truncates resp if it is larger than the client's UDP buffer
-// (512 bytes without EDNS). The client sees the TC bit and retries over TCP.
+// fitUDP truncates resp if it is larger than the UDP size req advertised, or
+// 512 bytes if req has no EDNS. The client sees the TC bit and retries over TCP.
 func fitUDP(resp, req *dns.Msg) {
 	limit := max(int(req.UDPSize), dns.MinMsgSize)
 	if resp.Len() > limit {
