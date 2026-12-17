@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -23,11 +23,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	res := resolver.NewForwarder(netip.MustParseAddrPort(upstream), upstreamTimeout)
-	srv := server.New(netip.MustParseAddrPort(listenAddr), res)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	}))
 
-	log.Printf("fowarding to %s", upstream)
+	res := resolver.NewForwarder(netip.MustParseAddrPort(upstream), upstreamTimeout)
+	srv := server.New(netip.MustParseAddrPort(listenAddr), res, logger)
+
+	logger.Info("starting", "listen", listenAddr, "upstream", upstream, "upstream_timeout", upstreamTimeout)
 	if err := srv.Run(ctx); err != nil {
-		log.Fatal(err)
+		logger.Error("server stopped", "err", err)
+		os.Exit(1)
 	}
 }

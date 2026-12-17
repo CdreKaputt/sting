@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/netip"
 	"time"
 
@@ -34,15 +34,18 @@ var errPack = errors.New("pack")
 type Server struct {
 	listenAddr string
 	resolver   resolver.Resolver
+	logger     *slog.Logger
 }
 
 var _ dns.Handler = (*Server)(nil)
 
-// New returns a Server that will listen on addr and answer queries with res.
-func New(addr netip.AddrPort, res resolver.Resolver) *Server {
+// New returns a Server that will listen on addr, answer queries with res and
+// log to logger.
+func New(addr netip.AddrPort, res resolver.Resolver, logger *slog.Logger) *Server {
 	return &Server{
 		listenAddr: addr.String(),
 		resolver:   res,
+		logger:     logger,
 	}
 }
 
@@ -82,13 +85,13 @@ func (s *Server) Run(ctx context.Context) error {
 		shutdown(running)
 		return startErr
 	}
-	log.Printf("listening on %s (udp+tcp)", s.listenAddr)
+	s.logger.Info("listening", "addr", s.listenAddr)
 
 	// Serve until ctx is cancelled or a listener fails.
 	var runErr error
 	select {
 	case <-ctx.Done():
-		log.Printf("shutting down")
+		s.logger.Info("shutting down")
 	case runErr = <-errs:
 	}
 	shutdown(running)

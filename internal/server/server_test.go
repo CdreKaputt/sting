@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
@@ -26,7 +27,7 @@ func freePort(t *testing.T) netip.AddrPort {
 
 func TestRunServersUntilCancelled(t *testing.T) {
 	addr := freePort(t)
-	s := New(addr, answerWith(1))
+	s := New(addr, answerWith(1), slog.New(slog.DiscardHandler))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -73,7 +74,7 @@ func TestRunFailsWhenPortTaken(t *testing.T) {
 	defer taken.Close()
 	addr := netip.MustParseAddrPort(taken.LocalAddr().String())
 
-	s := New(addr, answerWith(1))
+	s := New(addr, answerWith(1), slog.New(slog.DiscardHandler))
 	done := make(chan error, 1)
 	go func() { done <- s.Run(context.Background()) }()
 

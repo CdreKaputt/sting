@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -18,37 +17,43 @@ import (
 // advertised.
 func (s *Server) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	if err := r.Unpack(); err != nil {
-		log.Printf("unpack error: %v", err)
-		writeRcode(w, r, dns.RcodeFormatError)
+		s.logger.Debug("malformed query", "client", w.RemoteAddr(), "err", err)
+		s.writeRcode(w, r, dns.RcodeFormatError)
 		return
 	}
 
 	// The listener's default accept function guarantees exactly one question.
+	q := r.Question[0]
+	name, qtype := q.Header().Name, dnsutil.TypeToString(dns.RRToType(q))
+
 	resp, err := s.resolver.Resolve(ctx, r)
 	if err != nil {
-		log.Printf("resolve %s: %v", r.Question[0].Header().Name, err)
-		writeRcode(w, r, dns.RcodeServerFailure)
+		s.logger.Warn("resolve failed", "name", name, "type", qtype, "err", err)
+		s.writeRcode(w, r, dns.RcodeServerFailure)
 		return
 	}
 
-	if w.LocalAddr().Network() == "udp" {
+	network := w.LocalAddr().Network()
+	if network == "udp" {
 		fitUDP(resp, r)
 	}
+	s.logger.Debug("answered", "name", name, "type", qtype,
+		"rcode", dnsutil.RcodeToString(resp.Rcode), "network", network, "truncated", resp.Truncated)
 
 	if err := send(w, resp); err != nil {
-		log.Printf("send response: %v", err)
+		s.logger.Warn("send reply failed", "name", name, "type", qtype, "err", err)
 		if errors.Is(err, errPack) {
-			writeRcode(w, r, dns.RcodeServerFailure)
+			s.writeRcode(w, r, dns.RcodeServerFailure)
 		}
 	}
 }
 
 // writeRcode turns r into an empty reply with the given rcode and sends it.
-func writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode uint16) {
+func (s *Server) writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode uint16) {
 	dnsutil.SetReply(r)
 	r.Rcode = rcode
 	if err := send(w, r); err != nil {
-		log.Printf("write rcode: %v", err)
+		s.logger.Warn("send error reply failed", "rcode", dnsutil.RcodeToString(rcode), "err", err)
 	}
 }
 

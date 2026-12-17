@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"testing"
 
@@ -33,7 +34,7 @@ func answerWith(n int) resolverFunc {
 }
 
 func newTestServer(res resolverFunc) *Server {
-	return New(netip.MustParseAddrPort("127.0.0.1:8053"), res)
+	return New(netip.MustParseAddrPort("127.0.0.1:8053"), res, slog.New(slog.DiscardHandler))
 }
 
 // wireQuery returns a query as wire
