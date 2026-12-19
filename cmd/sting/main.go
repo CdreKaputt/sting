@@ -2,37 +2,46 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
+	"fmt"
 	"log/slog"
-	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
+	"github.com/CdreKaputt/sting/internal/config"
 	"github.com/CdreKaputt/sting/internal/resolver"
 	"github.com/CdreKaputt/sting/internal/server"
 )
 
-const (
-	listenAddr      = "127.0.0.1:8053"
-	upstream        = "1.1.1.1:53"
-	upstreamTimeout = 2 * time.Second
-)
-
 func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "sting:", err)
+		os.Exit(1)
+	}
+}
+
+// run starts Sting with the given command-line arguments and blocks until it
+// is told to stop. Keeping this out of main means deferred calls run before
+// the process exits.
+func run(args []string) error {
+	cfg, err := config.Load(args, os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-		Level: slog.LevelDebug,
-	}))
+	res := resolver.NewForwarder(cfg.Upstream, cfg.UpstreamTimeout)
+	srv := server.New(cfg.Listen, res, logger)
 
-	res := resolver.NewForwarder(netip.MustParseAddrPort(upstream), upstreamTimeout)
-	srv := server.New(netip.MustParseAddrPort(listenAddr), res, logger)
-
-	logger.Info("starting", "listen", listenAddr, "upstream", upstream, "upstream_timeout", upstreamTimeout)
-	if err := srv.Run(ctx); err != nil {
-		logger.Error("server stopped", "err", err)
-		os.Exit(1)
-	}
+	logger.Info("starting", "listen", cfg.Listen, "upstream", cfg.Upstream, "upstream_timeout", cfg.UpstreamTimeout, "log_level", cfg.LogLevel)
+	return srv.Run(ctx)
 }
