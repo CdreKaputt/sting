@@ -5,31 +5,38 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnstest"
 	"codeberg.org/miekg/dns/dnsutil"
+
+	"github.com/CdreKaputt/sting/internal/resolver"
 )
 
 // resolverFunc adapts a function to resolver.Resolver, the way
 // dns.HandlerFunc adapts one to dns.Handler.
-type resolverFunc func(ctx context.Context, req *dns.Msg) (*dns.Msg, error)
+type resolverFunc func(ctx context.Context, req *dns.Msg) (resolver.Result, error)
 
-func (f resolverFunc) Resolve(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
+func (f resolverFunc) Resolve(ctx context.Context, req *dns.Msg) (resolver.Result, error) {
 	return f(ctx, req)
 }
 
 // answerWith returns a resolver that replies to every query with n A records.
 func answerWith(n int) resolverFunc {
-	return func(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
+	return func(ctx context.Context, req *dns.Msg) (resolver.Result, error) {
 		resp := req.Copy()
 		resp.Data = nil
 		dnsutil.SetReply(resp)
 		for i := range n {
-			resp.Answer = append(resp.Answer, dnstest.New(fmt.Sprintf("%s 60 IN A 192.0.2.%d", req.Question[0].Header().Name, i%250+1)))
+			resp.Answer = append(
+				resp.Answer,
+				dnstest.New(fmt.Sprintf(
+					"%s 60 IN A 192.0.2.%d", req.Question[0].Header().Name, i%250+1)),
+			)
 		}
-		return resp, nil
+		return resolver.Result{Reply: resp, Source: resolver.SourceForwarded}, nil
 	}
 }
 
@@ -66,6 +73,34 @@ func serve(t *testing.T, s *Server, req *dns.Msg, tcp bool) *dns.Msg {
 func TestServeDNSAnswers(t *testing.T) {
 	reply := serve(t, newTestServer(answerWith(1)), wireQuery(t, "example.com.", 0), false)
 	if reply.ID != 4242 || reply.Rcode != dns.RcodeSuccess || len(reply.Answer) != 1 {
-		t.Errorf("reply ID=%d rcode=%d answers=%d, want 4242, NOERROR, 1", reply.ID, reply.Rcode, len(reply.Answer))
+		t.Errorf(
+			"reply ID=%d rcode=%d answers=%d, want 4242, NOERROR, 1",
+			reply.ID,
+			reply.Rcode,
+			len(reply.Answer),
+		)
+	}
+}
+
+func TestServeDNSLogsSource(t *testing.T) {
+	tests := []struct {
+		name string
+		res  resolverFunc
+		want string
+	}{
+		{"forwarded", answerWith(1), "source=forwarded"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs strings.Builder
+			logger := slog.New(
+				slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			s := New(netip.MustParseAddrPort("127.0.0.1:8053"), tt.res, logger)
+
+			serve(t, s, wireQuery(t, "example.com.", 0), false)
+			if !strings.Contains(logs.String(), tt.want) {
+				t.Errorf("logs = %q, want them to contain %q", logs.String(), tt.want)
+			}
+		})
 	}
 }

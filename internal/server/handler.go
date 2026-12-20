@@ -26,21 +26,29 @@ func (s *Server) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 	q := r.Question[0]
 	name, qtype := q.Header().Name, dnsutil.TypeToString(dns.RRToType(q))
 
-	resp, err := s.resolver.Resolve(ctx, r)
+	res, err := s.resolver.Resolve(ctx, r)
 	if err != nil {
 		s.logger.Warn("resolve failed", "name", name, "type", qtype, "err", err)
 		s.writeRcode(w, r, dns.RcodeServerFailure)
 		return
 	}
+	reply := res.Reply
 
 	network := w.LocalAddr().Network()
 	if network == "udp" {
-		fitUDP(resp, r)
+		fitUDP(reply, r)
 	}
-	s.logger.Debug("answered", "name", name, "type", qtype,
-		"rcode", dnsutil.RcodeToString(resp.Rcode), "network", network, "truncated", resp.Truncated)
+	s.logger.Debug(
+		"answered",
+		"name", name,
+		"type", qtype,
+		"source", res.Source,
+		"rcode", dnsutil.RcodeToString(reply.Rcode),
+		"network", network,
+		"truncated", reply.Truncated,
+	)
 
-	if err := send(w, resp); err != nil {
+	if err := send(w, reply); err != nil {
 		s.logger.Warn("send reply failed", "name", name, "type", qtype, "err", err)
 		if errors.Is(err, errPack) {
 			s.writeRcode(w, r, dns.RcodeServerFailure)

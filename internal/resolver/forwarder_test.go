@@ -30,7 +30,11 @@ func TestCheckQuestion(t *testing.T) {
 		{"identical", []dns.RR{question("example.com.", dns.TypeA, dns.ClassINET)}, true},
 		{"different case", []dns.RR{question("EXAMPLE.com.", dns.TypeA, dns.ClassINET)}, true},
 		{"different name", []dns.RR{question("example.org.", dns.TypeA, dns.ClassINET)}, false},
-		{"name with same suffix", []dns.RR{question("notexample.com.", dns.TypeA, dns.ClassINET)}, false},
+		{
+			"name with same suffix",
+			[]dns.RR{question("notexample.com.", dns.TypeA, dns.ClassINET)},
+			false,
+		},
 		{"different type", []dns.RR{question("example.com.", dns.TypeAAAA, dns.ClassINET)}, false},
 		{"different class", []dns.RR{question("example.com.", dns.TypeA, dns.ClassCHAOS)}, false},
 		{"no question", nil, false},
@@ -93,15 +97,20 @@ func TestForwarderResolve(t *testing.T) {
 	fwd := NewForwarder(upstream(t, answerA), time.Second)
 	req := query("example.com.", dns.TypeA)
 
-	resp, err := fwd.Resolve(context.Background(), req)
+	res, err := fwd.Resolve(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Resolve() error: %v", err)
 	}
-	if resp.ID != req.ID {
-		t.Errorf("reply ID = %d, want the client's ID %d", resp.ID, req.ID)
+	if res.Source != SourceForwarded {
+		t.Errorf("Source = %v, want %v", res.Source, SourceForwarded)
 	}
-	if len(resp.Answer) != 1 {
-		t.Fatalf("reply has %d answers, want 1", len(resp.Answer))
+	reply := res.Reply
+
+	if reply.ID != req.ID {
+		t.Errorf("reply ID = %d, want the client's ID %d", reply.ID, req.ID)
+	}
+	if len(reply.Answer) != 1 {
+		t.Fatalf("reply has %d answers, want 1", len(reply.Answer))
 	}
 	if req.Response || len(req.Answer) != 0 {
 		t.Errorf("Resolve modified the request: %v", req)
@@ -126,7 +135,8 @@ func TestForwarderRejectsBadQuestionCount(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := fwd.Resolve(context.Background(), tt.req); err == nil {
-				t.Errorf("Resolve() succeeded with %d questions, want an error", len(tt.req.Question))
+				t.Errorf(
+					"Resolve() succeeded with %d questions, want an error", len(tt.req.Question))
 			}
 		})
 	}
@@ -146,15 +156,17 @@ func TestForwarderStripsEDNSOptions(t *testing.T) {
 	req.UDPSize = 1232
 	req.Pseudo = append(req.Pseudo, &dns.COOKIE{Cookie: "0102030405060708"})
 
-	resp, err := fwd.Resolve(context.Background(), req)
+	res, err := fwd.Resolve(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Resolve() error: %v", err)
 	}
+	reply := res.Reply
+
 	if n := sawOptions.Load(); n != 0 {
 		t.Errorf("upstream received %d EDNS options, want 0", n)
 	}
-	if len(resp.Pseudo) != 0 {
-		t.Errorf("reply carries %d EDNS options, want 0", len(resp.Pseudo))
+	if len(reply.Pseudo) != 0 {
+		t.Errorf("reply carries %d EDNS options, want 0", len(reply.Pseudo))
 	}
 	if len(req.Pseudo) != 1 {
 		t.Errorf("request lost its own options: %v", req.Pseudo)
@@ -187,12 +199,18 @@ func TestForwarderRetriesTruncatedOverTCP(t *testing.T) {
 		answerA(ctx, w, r)
 	}), time.Second)
 
-	resp, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
+	res, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
 	if err != nil {
 		t.Fatalf("Resolve() error: %v", err)
 	}
-	if resp.Truncated || len(resp.Answer) != 1 {
-		t.Errorf("reply truncated=%v with %d answers, want the full TCP answer", resp.Truncated, len(resp.Answer))
+	reply := res.Reply
+
+	if reply.Truncated || len(reply.Answer) != 1 {
+		t.Errorf(
+			"reply truncated=%v with %d answers, want the full TCP answer",
+			reply.Truncated,
+			len(reply.Answer),
+		)
 	}
 }
 
@@ -226,8 +244,8 @@ func TestForwarderTCPRetryFails(t *testing.T) {
 	t.Cleanup(stop)
 	fwd := NewForwarder(netip.MustParseAddrPort(addr), time.Second)
 
-	resp, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
+	res, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
 	if err == nil {
-		t.Fatalf("Resolve() = %v, want an error when the TCP retry fails", resp)
+		t.Fatalf("Resolve() = %v, want an error when the TCP retry fails", res.Reply)
 	}
 }

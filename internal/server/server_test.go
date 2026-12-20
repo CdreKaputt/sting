@@ -12,6 +12,8 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+
+	"github.com/CdreKaputt/sting/internal/resolver"
 )
 
 // freePort returns a local address that was recently free
@@ -96,15 +98,19 @@ func TestRunFailsWhenPortTaken(t *testing.T) {
 }
 
 func TestServerDNSResolverErrorIsServfail(t *testing.T) {
-	failing := resolverFunc(func(context.Context, *dns.Msg) (*dns.Msg, error) {
-		return nil, errors.New("upstream unreachable")
+	failing := resolverFunc(func(context.Context, *dns.Msg) (resolver.Result, error) {
+		return resolver.Result{}, errors.New("upstream unreachable")
 	})
 	reply := serve(t, newTestServer(failing), wireQuery(t, "example.com.", 0), false)
 	if reply.Rcode != dns.RcodeServerFailure {
 		t.Errorf("rcode = %s, want SERVFAIL", dnsutil.RcodeToString(reply.Rcode))
 	}
 	if reply.ID != 4242 || len(reply.Question) != 1 {
-		t.Errorf("SERVFAIL reply ID=%d questions=%d, want the client's ID and questions", reply.ID, len(reply.Question))
+		t.Errorf(
+			"SERVFAIL reply ID=%d questions=%d, want the client's ID and questions",
+			reply.ID,
+			len(reply.Question),
+		)
 	}
 }
 
@@ -132,7 +138,12 @@ func TestServeDNSFitsUDP(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reply := serve(t, newTestServer(answerWith(tt.answers)), wireQuery(t, "example.com.", tt.udpSize), tt.tcp)
+			reply := serve(
+				t,
+				newTestServer(answerWith(tt.answers)),
+				wireQuery(t, "example.com.", tt.udpSize),
+				tt.tcp,
+			)
 			if reply.Truncated != tt.wantTruncated {
 				t.Errorf("truncated = %v, want %v", reply.Truncated, tt.wantTruncated)
 			}
