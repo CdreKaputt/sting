@@ -1,6 +1,5 @@
-// Package resolver turns DNS queries into replies. [Resolver] is the
-// interface every implementation satisfies, and [Forwarder] answers queries
-// by asking an upstream server.
+// Package resolver holds the Resolver interface and the Result it returns.
+// Each implementation lives in its own subpackage, such as forward and block.
 package resolver
 
 import (
@@ -18,6 +17,7 @@ type Source int
 const (
 	SourceUnknown   Source = iota // no Resolver set a source
 	SourceForwarded               // answered by the upstream server
+	SourceBlocked                 // the name is on the blocklist
 )
 
 // String returns the lowercase name of s, such as "forwarded", for logs.
@@ -27,6 +27,8 @@ func (s Source) String() string {
 		return "unknown"
 	case SourceForwarded:
 		return "forwarded"
+	case SourceBlocked:
+		return "blocked"
 	default:
 		return fmt.Sprintf("Source(%d)", int(s))
 	}

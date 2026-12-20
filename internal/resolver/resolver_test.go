@@ -9,6 +9,7 @@ func TestSourceString(t *testing.T) {
 	}{
 		{SourceUnknown, "unknown"},
 		{SourceForwarded, "forwarded"},
+		{SourceBlocked, "blocked"},
 		{Source(99), "Source(99)"},
 	}
 	for _, tt := range tests {

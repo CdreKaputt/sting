@@ -1,4 +1,4 @@
-package resolver
+package forward
 
 import (
 	"context"
@@ -12,6 +12,8 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnstest"
 	"codeberg.org/miekg/dns/dnsutil"
+
+	"github.com/CdreKaputt/sting/internal/resolver"
 )
 
 // question builds a question RR the same way a real query carries one.
@@ -86,7 +88,7 @@ func answerA(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	io.Copy(w, r)
 }
 
-// query returns a query for name with a fixed, recognisable ID.
+// query returns a query for name with a fixed, recognizable ID.
 func query(name string, qtype uint16) *dns.Msg {
 	m := dns.NewMsg(name, qtype)
 	m.ID = 4242
@@ -94,15 +96,15 @@ func query(name string, qtype uint16) *dns.Msg {
 }
 
 func TestForwarderResolve(t *testing.T) {
-	fwd := NewForwarder(upstream(t, answerA), time.Second)
+	fwd := New(upstream(t, answerA), time.Second)
 	req := query("example.com.", dns.TypeA)
 
 	res, err := fwd.Resolve(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Resolve() error: %v", err)
 	}
-	if res.Source != SourceForwarded {
-		t.Errorf("Source = %v, want %v", res.Source, SourceForwarded)
+	if res.Source != resolver.SourceForwarded {
+		t.Errorf("Source = %v, want %v", res.Source, resolver.SourceForwarded)
 	}
 	reply := res.Reply
 
@@ -118,7 +120,7 @@ func TestForwarderResolve(t *testing.T) {
 }
 
 func TestForwarderRejectsBadQuestionCount(t *testing.T) {
-	fwd := NewForwarder(upstream(t, answerA), time.Second)
+	fwd := New(upstream(t, answerA), time.Second)
 
 	tests := []struct {
 		name string
@@ -144,7 +146,7 @@ func TestForwarderRejectsBadQuestionCount(t *testing.T) {
 
 func TestForwarderStripsEDNSOptions(t *testing.T) {
 	var sawOptions atomic.Int64 // written by the fake upstream's goroutine
-	fwd := NewForwarder(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+	fwd := New(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 		r.Unpack()
 		sawOptions.Store(int64(len(r.Pseudo)))
 		dnsutil.SetReply(r)
@@ -174,7 +176,7 @@ func TestForwarderStripsEDNSOptions(t *testing.T) {
 }
 
 func TestForwarderRejectsMismatchedQuestion(t *testing.T) {
-	fwd := NewForwarder(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+	fwd := New(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 		r.Unpack()
 		dnsutil.SetReply(r)
 		r.Question[0].Header().Name = "evil.example."
@@ -188,7 +190,7 @@ func TestForwarderRejectsMismatchedQuestion(t *testing.T) {
 }
 
 func TestForwarderRetriesTruncatedOverTCP(t *testing.T) {
-	fwd := NewForwarder(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+	fwd := New(upstream(t, func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 		if w.LocalAddr().Network() == "udp" {
 			r.Unpack()
 			dnsutil.SetReply(r)
@@ -216,7 +218,7 @@ func TestForwarderRetriesTruncatedOverTCP(t *testing.T) {
 
 func TestForwarderTimesOut(t *testing.T) {
 	silent := func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {} // never replies
-	fwd := NewForwarder(upstream(t, silent), 200*time.Millisecond)
+	fwd := New(upstream(t, silent), 200*time.Millisecond)
 
 	start := time.Now()
 	_, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
@@ -229,7 +231,8 @@ func TestForwarderTimesOut(t *testing.T) {
 }
 
 func TestForwarderTCPRetryFails(t *testing.T) {
-	// A UDP-only upstream that always truncates: the TCP retry has nowhere to go.
+	// A UDP-only upstream that always truncates, so the TCP retry has nowhere
+	// to go.
 	stop, addr, err := dnstest.UDPServer("127.0.0.1:0", func(s *dns.Server) {
 		s.Handler = dns.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 			r.Unpack()
@@ -242,7 +245,7 @@ func TestForwarderTCPRetryFails(t *testing.T) {
 		t.Fatalf("start fake UDP upstream: %v", err)
 	}
 	t.Cleanup(stop)
-	fwd := NewForwarder(netip.MustParseAddrPort(addr), time.Second)
+	fwd := New(netip.MustParseAddrPort(addr), time.Second)
 
 	res, err := fwd.Resolve(context.Background(), query("example.com.", dns.TypeA))
 	if err == nil {

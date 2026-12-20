@@ -14,7 +14,7 @@ import (
 	"syscall"
 
 	"github.com/CdreKaputt/sting/internal/config"
-	"github.com/CdreKaputt/sting/internal/resolver"
+	"github.com/CdreKaputt/sting/internal/resolver/forward"
 	"github.com/CdreKaputt/sting/internal/server"
 )
 
@@ -42,7 +42,7 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	res := resolver.NewForwarder(cfg.Upstream, cfg.UpstreamTimeout)
+	res := forward.New(cfg.Upstream, cfg.UpstreamTimeout)
 	srv := server.New(cfg.Listen, res, logger)
 
 	logger.Info("starting", "listen", cfg.Listen, "upstream", cfg.Upstream, "upstream_timeout", cfg.UpstreamTimeout, "log_level", cfg.LogLevel)
