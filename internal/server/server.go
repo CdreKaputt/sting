@@ -50,10 +50,10 @@ func New(addr netip.AddrPort, res resolver.Resolver, logger *slog.Logger) *Serve
 }
 
 // Run starts the UDP and TCP listeners and serves queries until ctx is
-// cancelled or a listener fails. Before returning, it shuts down every
+// canceled or a listener fails. Before returning, it shuts down every
 // listener that started.
 //
-// Run returns nil when ctx is cancelled. It returns an error if a listener
+// Run returns nil when ctx is canceled. It returns an error if a listener
 // fails to start or stops unexpectedly.
 func (s *Server) Run(ctx context.Context) error {
 	started := make(chan *dns.Server, 2)
@@ -87,7 +87,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	s.logger.Info("listening", "addr", s.listenAddr)
 
-	// Serve until ctx is cancelled or a listener fails.
+	// Serve until ctx is canceled or a listener fails.
 	var runErr error
 	select {
 	case <-ctx.Done():
@@ -112,7 +112,7 @@ func (s *Server) newListener(network string, started chan<- *dns.Server) *dns.Se
 
 // shutdown stops the listeners. They share one shutdownTimeout between them.
 func shutdown(listeners []*dns.Server) {
-	// Run's ctx may already be cancelled, so start from a fresh context.
+	// Run's ctx may already be canceled, so start from a fresh context.
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	for _, l := range listeners {

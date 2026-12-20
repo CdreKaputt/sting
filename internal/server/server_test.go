@@ -27,7 +27,7 @@ func freePort(t *testing.T) netip.AddrPort {
 	return netip.MustParseAddrPort(l.LocalAddr().String())
 }
 
-func TestRunServersUntilCancelled(t *testing.T) {
+func TestRunServersUntilCanceled(t *testing.T) {
 	addr := freePort(t)
 	s := New(addr, answerWith(1), slog.New(slog.DiscardHandler))
 
