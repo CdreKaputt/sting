@@ -1,0 +1,9 @@
+# A small blocklist for tests.
+# One domain per line. Listing a domain blocks its subdomains too.
+
+doubleclick.net
+ads.example.com     # a comment after a domain
+Tracker.Example.ORG.
+
+# ample.com is here so that example.com shows a suffix is not a parent domain.
+ample.com
