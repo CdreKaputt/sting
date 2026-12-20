@@ -1,3 +1,6 @@
+// Command sting is a DNS forwarder for a home network.
+//
+// Run sting -h to list its flags.
 package main
 
 import (

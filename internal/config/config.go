@@ -27,6 +27,8 @@ const (
 	defaultLogLevel        = slog.LevelInfo
 )
 
+// Config holds Sting's settings. Load returns one only after it passes
+// Validate.
 type Config struct {
 	Listen          netip.AddrPort // where the DNS server listens, over UDP and TCP
 	Upstream        netip.AddrPort // the resolver queries are forwarded to
