@@ -40,6 +40,17 @@ func answerWith(n int) resolverFunc {
 	}
 }
 
+// blockAll returns a resolver that answers every query with NXDOMAIN and
+// SourceBlocked, the way block.Resolver answers a listed name.
+func blockAll() resolverFunc {
+	return func(ctx context.Context, req *dns.Msg) (resolver.Result, error) {
+		resp := &dns.Msg{MsgHeader: req.MsgHeader, Question: req.Question}
+		dnsutil.SetReply(resp)
+		resp.Rcode = dns.RcodeNameError
+		return resolver.Result{Reply: resp, Source: resolver.SourceBlocked}, nil
+	}
+}
+
 func newTestServer(res resolverFunc) *Server {
 	return New(netip.MustParseAddrPort("127.0.0.1:8053"), res, slog.New(slog.DiscardHandler))
 }
@@ -82,6 +93,13 @@ func TestServeDNSAnswers(t *testing.T) {
 	}
 }
 
+func TestServeDNSSendsBlockedReply(t *testing.T) {
+	reply := serve(t, newTestServer(blockAll()), wireQuery(t, "ads.example.com.", 0), false)
+	if reply.ID != 4242 || reply.Rcode != dns.RcodeNameError {
+		t.Errorf("reply ID=%d rcode=%s, want 4242, NXDOMAIN", reply.ID, dnsutil.RcodeToString(reply.Rcode))
+	}
+}
+
 func TestServeDNSLogsSource(t *testing.T) {
 	tests := []struct {
 		name string
@@ -89,6 +107,7 @@ func TestServeDNSLogsSource(t *testing.T) {
 		want string
 	}{
 		{"forwarded", answerWith(1), "source=forwarded"},
+		{"blocked", blockAll(), "source=blocked"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
