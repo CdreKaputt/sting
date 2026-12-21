@@ -62,7 +62,7 @@ func nxdomain(req *dns.Msg) *dns.Msg {
 	m := &dns.Msg{MsgHeader: req.MsgHeader, Question: req.Question}
 
 	dnsutil.SetReply(m)         // keeps the ID, EDNS size and DO bit
-	m.RecursionAvailable = true // SetRely clears RA, so we set it here
+	m.RecursionAvailable = true // SetReply clears RA, so we set it here
 	m.Rcode = dns.RcodeNameError
 	return m
 }
