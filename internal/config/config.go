@@ -34,6 +34,7 @@ type Config struct {
 	Upstream        netip.AddrPort // the resolver queries are forwarded to
 	UpstreamTimeout time.Duration  // how long to wait for each upstream exchange
 	LogLevel        slog.Level     // the lowest level that gets logged
+	Blocklist       string         // path to a blocklist file, or empty to block nothing
 }
 
 // Load parses args, normally os.Args[1:], into a Config and validates it.
@@ -50,6 +51,7 @@ func Load(args []string, usage io.Writer) (Config, error) {
 	fs.TextVar(&cfg.Upstream, "upstream", netip.MustParseAddrPort(defaultUpstream), "upstream resolver `address:port`")
 	fs.DurationVar(&cfg.UpstreamTimeout, "upstream-timeout", defaultUpstreamTimeout, "how long to wait for the upstream")
 	fs.TextVar(&cfg.LogLevel, "log-level", defaultLogLevel, "lowest log `level` to show: debug, info, warn or error")
+	fs.StringVar(&cfg.Blocklist, "blocklist", "", "`path` to a file of domains to block, one per line (default: block nothing")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

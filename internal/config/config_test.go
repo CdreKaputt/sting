@@ -38,7 +38,10 @@ func TestLoad(t *testing.T) {
 			name: "all flags",
 			args: []string{"-listen", "0.0.0.0:53", "-upstream", "9.9.9.9:53", "-upstream-timeout", "1500ms", "-log-level", "debug"},
 			check: func(c Config) bool {
-				return c.Listen.Port() == 53 && c.Upstream.Addr().String() == "9.9.9.9" && c.UpstreamTimeout == 1500*time.Millisecond && c.LogLevel == slog.LevelDebug
+				return c.Listen.Port() == 53 &&
+					c.Upstream.Addr().String() == "9.9.9.9" &&
+					c.UpstreamTimeout == 1500*time.Millisecond &&
+					c.LogLevel == slog.LevelDebug
 			},
 		},
 		{
@@ -55,6 +58,18 @@ func TestLoad(t *testing.T) {
 		{name: "bad log level", args: []string{"-log-level", "loud"}, wantErr: "-log-level"},
 		{name: "unknown flag", args: []string{"-verbose"}, wantErr: "verbose"},
 		{name: "stray argument", args: []string{"extra"}, wantErr: "unexpected arguments"},
+		{
+			name: "all flags",
+			args: []string{"-listen", "0.0.0.0:53", "-upstream", "9.9.9.9:53", "-upstream-timeout",
+				"1500ms", "-log-level", "debug", "-blocklist", "lists/ads.txt"},
+			check: func(c Config) bool {
+				return c.Listen.Port() == 53 &&
+					c.Upstream.Addr().String() == "9.9.9.9" &&
+					c.UpstreamTimeout == 1500*time.Millisecond &&
+					c.LogLevel == slog.LevelDebug &&
+					c.Blocklist == "lists/ads.txt"
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
